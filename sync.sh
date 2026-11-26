@@ -41,8 +41,9 @@ SSH=(ssh $SSH_OPTS)
 
 if [ "$COLLECT" = 1 ]; then
   : "${REMOTE_COLLECT:?set REMOTE_COLLECT in $CONF to use --collect}"
-  echo "[0/2] collect on $REMOTE"
-  "${SSH[@]}" "$REMOTE" "$REMOTE_COLLECT"
+  echo "[0/2] collect on $REMOTE: $REMOTE_COLLECT"
+  # -n: no terminal input, so a login profile that waits for input cannot hang the sync
+  "${SSH[@]}" -n "$REMOTE" "$REMOTE_COLLECT"
 fi
 
 echo "[1/2] snapshot on $REMOTE:$REMOTE_DB"

@@ -44,7 +44,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*a, directory=HERE, **kw)
 
     def log_message(self, fmt, *args):
-        if "/api/" not in (args[0] if args else ""):
+        if "/api/" not in str(args[0] if args else ""):
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
     def send_json(self, obj, code=200):
@@ -57,6 +57,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/favicon"):
+            self.send_response(204); self.end_headers(); return
         if self.path.startswith("/api/ping"):
             if not os.path.exists(self.db):
                 return self.send_json({"error": "database not found: %s (run ./sync.sh first)" % self.db}, 404)
