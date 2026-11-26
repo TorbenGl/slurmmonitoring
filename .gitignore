@@ -1,0 +1,6 @@
+*.sqlite
+*.sqlite.lock
+*.snapshot
+__pycache__/
+data/
+sync.env

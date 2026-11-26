@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU Occupancy</title>
+<style>
+:root {
+  --bg: #f6f5f1; --surface: #ffffff; --text: #191919; --muted: #666666; --faint: #898781;
+  --border: #e2e0d8; --grid: #ecebe6; --empty-stroke: #c3c2b7; --accent: #257de0;
+  --s-alloc: #257de0; --s-avail: #8a8a8a; --s-pend: #f47230; --work: #4a6fa5;
+  --full: #F09595; --free: #9FE1CB; --none-alloc: #f1efe8; --unknown: #dddddd;
+  --err-bg: #fdecec; --err: #b42318;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111111; --surface: #191919; --text: #efefef; --muted: #9c9c9c; --faint: #8a8984;
+    --border: #2e2e2e; --grid: #262626; --empty-stroke: #4a4a46; --accent: #338ced;
+    --s-alloc: #338ced; --s-avail: #9c9c9c; --s-pend: #e76624; --work: #7d9ccc;
+    --none-alloc: #2a2926; --unknown: #3a3a3a; --err-bg: #3a1d1d; --err: #ff8a80;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111111; --surface: #191919; --text: #efefef; --muted: #9c9c9c; --faint: #8a8984;
+  --border: #2e2e2e; --grid: #262626; --empty-stroke: #4a4a46; --accent: #338ced;
+  --s-alloc: #338ced; --s-avail: #9c9c9c; --s-pend: #e76624; --work: #7d9ccc;
+  --none-alloc: #2a2926; --unknown: #3a3a3a; --err-bg: #3a1d1d; --err: #ff8a80;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding: 16px 20px 4px; }
+header h1 { font-size: 20px; margin: 0; }
+header .sub { color: var(--muted); font-size: 13px; }
+header .right { margin-left: auto; display: flex; gap: 8px; }
+button, select, input { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+button { cursor: pointer; } button:hover { border-color: var(--accent); }
+.controls { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  padding: 10px 20px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.controls label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.controls input[type=number] { width: 52px; }
+main { padding: 12px 20px 40px; max-width: 1500px; }
+section { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 14px 0; }
+section h2 { font-size: 15px; margin: 0 0 2px; }
+section .hint { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+.row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.tile { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .l { color: var(--muted); font-size: 12px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 10px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; position: sticky; top: 0; background: var(--surface); }
+td.n, th.n { text-align: right; }
+tr:hover td { background: var(--grid); }
+.tblwrap { max-height: 480px; overflow: auto; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.15); display: none; z-index: 20; white-space: nowrap; }
+.err { background: var(--err-bg); color: var(--err); border-radius: 8px; padding: 10px 12px; margin: 12px 20px; white-space: pre-wrap; }
+textarea { width: 100%; min-height: 110px; font: 12.5px/1.4 ui-monospace, Menlo, Consolas, monospace; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+.svgbox svg { display: block; max-width: 100%; height: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin: 2px 0 6px; }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+#picker { text-align: center; padding: 60px 20px; }
+#picker .drop { border: 2px dashed var(--border); border-radius: 12px; padding: 40px; max-width: 560px; margin: 0 auto; }
+.tabs button.on { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 640px) { header, .controls, main { padding-left: 16px; padding-right: 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>GPU occupancy</h1>
+  <span class="sub" id="status">loading…</span>
+  <span class="right">
+    <button id="reload" title="Re-read the database (after ./sync.sh)">Reload</button>
+    <button id="openfile" style="display:none">Open DB…</button>
+    <button id="theme" title="Toggle light/dark">◐</button>
+  </span>
+</header>
+
+<div id="picker" style="display:none">
+  <div class="drop">
+    <p><b>Open a gpumon SQLite file</b></p>
+    <p class="sub" style="color:var(--muted)">This page was opened as a plain file, so the database is queried in your browser with sql.js.
+      To use the server instead, run <code>uv run web/serve.py</code>.</p>
+    <p><input type="file" id="file" accept=".sqlite,.db,.sqlite3"></p>
+    <p class="sub" style="color:var(--muted)">…or drop the file here.</p>
+  </div>
+</div>
+<div id="error" class="err" style="display:none"></div>
+
+<div id="app" style="display:none">
+<div class="controls">
+  <label>Group <select id="grp"></select></label>
+  <label>Period <select id="days">
+    <option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option>
+    <option value="60" selected>60 days</option><option value="90">90 days</option><option value="365">1 year</option></select></label>
+  <label title="A minute counts as full when allocated GPUs ≥ this share of available GPUs">Full at
+    <select id="thr"><option value="1" selected>100 %</option><option value="0.95">95 %</option><option value="0.9">90 %</option><option value="0.75">75 %</option></select></label>
+  <label>Work day <input type="number" id="h0" min="0" max="23" value="7">–<input type="number" id="h1" min="1" max="24" value="18"></label>
+  <label><input type="checkbox" id="weekdays"> Mon–Fri only</label>
+</div>
+
+<main>
+  <section>
+    <h2 id="kpi-title">Summary</h2>
+    <p class="hint" id="kpi-hint"></p>
+    <div class="tiles" id="tiles"></div>
+  </section>
+
+  <section>
+    <h2>When were the GPUs full?</h2>
+    <p class="hint">One row per day (newest on top), one cell per time slot. Hover a cell for details.</p>
+    <div class="row" style="margin-bottom:8px">
+      <label class="sub">Show <select id="metric">
+        <option value="full">All GPUs allocated</option>
+        <option value="effective">No usable GPU (incl. blocked by CPU/RAM)</option>
+        <option value="contention">Full while jobs were waiting</option>
+        <option value="alloc">Share allocated</option>
+        <option value="util">GPU utilisation of allocated GPUs</option>
+        <option value="idle">Allocated but idle</option></select></label>
+      <label class="sub">Cell <select id="cell"><option value="60" selected>1 hour</option><option value="30">30 min</option><option value="15">15 min</option></select></label>
+      <label class="sub" title="Share of full minutes that turns a cell red">Red at ≥ <input type="number" id="cellthr" min="0.01" max="1" step="0.05" value="0.5"></label>
+      <label class="sub"><input type="checkbox" id="shade"> Shade by share</label>
+      <span class="exp" style="margin-left:auto;display:flex;gap:6px"><button data-exp="grid" data-name="grid" data-fmt="svg" title="Download as vector SVG (scales to any size)">SVG</button><button data-exp="grid" data-name="grid" data-fmt="png" title="Download as PNG at 3x resolution">PNG 3×</button></span>
+    </div>
+    <div class="svgbox scroll" id="grid"></div>
+  </section>
+
+  <section>
+    <h2>Typical week</h2>
+    <p class="hint">Average per weekday and hour over the selected period. Darker means more.</p>
+    <div class="row" style="margin-bottom:8px">
+      <label class="sub">Measure <select id="how">
+        <option value="full">% of time full</option><option value="cont">% of time full while jobs wait</option>
+        <option value="alloc">% of GPUs allocated</option><option value="util">GPU utilisation %</option>
+        <option value="pend">GPUs requested by waiting jobs</option></select></label>
+      <span class="exp" style="margin-left:auto;display:flex;gap:6px"><button data-exp="how-chart" data-name="week" data-fmt="svg" title="Download as vector SVG (scales to any size)">SVG</button><button data-exp="how-chart" data-name="week" data-fmt="png" title="Download as PNG at 3x resolution">PNG 3×</button></span>
+    </div>
+    <div class="svgbox scroll" id="how-chart"></div>
+  </section>
+
+  <section>
+    <h2>GPUs over time</h2>
+    <p class="hint" id="ts-hint"></p>
+    <div class="row"><div class="legend" id="ts-legend"></div><span class="exp" style="margin-left:auto;display:flex;gap:6px"><button data-exp="ts" data-name="timeline" data-fmt="svg" title="Download as vector SVG (scales to any size)">SVG</button><button data-exp="ts" data-name="timeline" data-fmt="png" title="Download as PNG at 3x resolution">PNG 3×</button></span></div>
+    <div class="svgbox" id="ts"></div>
+  </section>
+
+  <section>
+    <h2>All groups</h2>
+    <p class="hint">Click a row to select the group. "Full while waiting" is the strongest signal that limits would help.</p>
+    <div class="scroll" id="groups"></div>
+  </section>
+
+  <section>
+    <h2>Who uses the GPUs, and how well?</h2>
+    <p class="hint">GPU-hours inside the period. Utilisation comes from Slurm accounting (gres/gpuutil); empty if not configured.</p>
+    <div class="row tabs" style="margin-bottom:8px" id="dim">
+      <button data-d="user" class="on">Users</button><button data-d="account">Accounts</button><button data-d="partition">Partitions</button><button data-d="gpu_types">GPU types</button>
+    </div>
+    <div class="tblwrap" id="users"></div>
+  </section>
+
+  <section>
+    <h2>Least efficient jobs</h2>
+    <div class="row" style="margin-bottom:8px">
+      <label class="sub">Utilisation below <input type="number" id="lowutil" value="30" min="0" max="100"> %</label>
+      <label class="sub">and at least <input type="number" id="mingh" value="1" min="0" step="0.5"> GPU-hours</label>
+    </div>
+    <div class="tblwrap" id="jobs"></div>
+  </section>
+
+  <section>
+    <h2>Nodes</h2>
+    <p class="hint">"Blocked" = GPUs free but the node's CPUs or memory fully allocated. "Down" = DOWN/DRAIN events from sacctmgr.</p>
+    <div class="tblwrap" id="nodes"></div>
+  </section>
+
+  <section>
+    <h2>SQL</h2>
+    <p class="hint">Read-only queries against the database. Ctrl+Enter runs. Tables: minute_group, slot_group, minute_node, jobs, job_samples, node_config, node_events; views v_slot, v_minute, v_jobs.</p>
+    <div class="row" style="margin-bottom:8px">
+      <select id="examples"></select><button id="runsql">Run</button><span class="sub" id="sqlinfo" style="color:var(--muted)"></span>
+    </div>
+    <textarea id="sql" spellcheck="false"></textarea>
+    <div class="tblwrap" id="sqlout" style="margin-top:8px"></div>
+  </section>
+</main>
+</div>
+<div id="tip"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const fx = (x, d = 1) => (x == null || !isFinite(x)) ? "–" : Number(x).toFixed(d);
+const pad = (n) => String(n).padStart(2, "0");
+const WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const wday = (d) => (d.getDay() + 6) % 7;                         // Mon = 0
+const fmtTs = (s) => { const d = new Date(s * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const dayLabel = (d) => `${WD[wday(d)]} ${pad(d.getDate())}.${pad(d.getMonth() + 1)}`;
+const midnight = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+
+// ------------------------------------------------------------------ database access (server or sql.js)
+const DB = {
+  mode: null, sqljs: null,
+  async detect() {
+    if (location.protocol === "file:") return false;
+    try { const r = await fetch("api/ping", {cache: "no-store"}); const j = await r.json(); this.ping = j; this.mode = "server"; return true; }
+    catch (e) { return false; }
+  },
+  async q(sql, params = []) {
+    if (this.mode === "server") {
+      const r = await fetch("api/sql", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({sql, params})});
+      const j = await r.json();
+      if (j.error) throw new Error(j.error);
+      return j;
+    }
+    const res = this.sqljs.exec(sql, params);
+    return res.length ? {columns: res[0].columns, rows: res[0].values} : {columns: [], rows: []};
+  },
+  async objs(sql, params) { const r = await this.q(sql, params); return r.rows.map((v) => Object.fromEntries(r.columns.map((c, i) => [c, v[i]]))); },
+};
+
+function loadScript(src) {
+  return new Promise((ok, fail) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => fail(new Error("could not load " + src + " (offline?)")); document.head.appendChild(s); });
+}
+const SQLJS = "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/";
+async function openLocalFile(file) {
+  showError("");
+  $("status").textContent = "loading " + file.name + " …";
+  if (!window.initSqlJs) await loadScript(SQLJS + "sql-wasm.js");
+  const SQL = await initSqlJs({locateFile: (f) => SQLJS + f});
+  DB.sqljs = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
+  DB.mode = "file"; DB.fileName = file.name; DB.fileTime = Math.floor(file.lastModified / 1000);
+  $("picker").style.display = "none";
+  await loadAll();
+}
+
+// ------------------------------------------------------------------ state
+const st = {grp: "ALL", days: 60, thr: 1, h0: 7, h1: 18, weekdays: false, metric: "full", cell: 60, cellthr: 0.5, shade: false, how: "full", dim: "user"};
+let META = {}, SLOTS = {}, GROUPS = [];
+
+function showError(msg) { $("error").style.display = msg ? "block" : "none"; $("error").textContent = msg; }
+
+const tip = $("tip");
+function showTip(e, html) { tip.innerHTML = html; tip.style.display = "block";
+  const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8), y = e.clientY + 16 + tip.offsetHeight > window.innerHeight ? e.clientY - tip.offsetHeight - 10 : e.clientY + 16;
+  tip.style.left = x + "px"; tip.style.top = y + "px"; }
+function hideTip() { tip.style.display = "none"; }
+document.addEventListener("mousemove", (e) => { const t = e.target.closest && e.target.closest("[data-tip]"); if (t) showTip(e, t.getAttribute("data-tip")); else if (!e.target.closest || !e.target.closest(".xhair")) hideTip(); });
+
+// ------------------------------------------------------------------ data loading
+async function loadAll() {
+  try {
+    showError("");
+    const m = await DB.objs("SELECT k, v FROM meta");
+    META = Object.fromEntries(m.map((r) => [r.k, r.v]));
+    if (!META.watermark) throw new Error("The database has no data yet. Run 'gpumon.py collect' on the cluster, then ./sync.sh.");
+    META.wm = +META.watermark; META.start = +META.data_start; META.last = +(META.last_collect || META.wm);
+    const src = DB.mode === "server" ? `server · db synced ${fmtTs(DB.ping.mtime)}` : `${DB.fileName} (in browser)`;
+    $("status").textContent = `data until ${fmtTs(META.wm)} · ${src}`;
+    $("app").style.display = "block";
+    await loadSlots();
+    renderAll();
+    loadTables();
+  } catch (e) { showError(String(e.message || e)); }
+}
+
+async function loadSlots() {
+  const t0 = Math.max(META.start, META.wm - st.days * 86400), thr = st.thr;
+  const r = await DB.q(`
+    SELECT grp, (ts / 900) * 900 AS s, COUNT(*) AS n, MAX(cap) AS cap, SUM(avail) AS av, SUM(alloc) AS al,
+           MIN(avail - alloc) AS minfree,
+           SUM(avail > 0 AND alloc >= avail * ? - 0.001) AS full,
+           SUM(avail > 0 AND alloc + blocked >= avail * ? - 0.001) AS eff,
+           SUM(avail > 0 AND alloc >= avail * ? - 0.001 AND pending > 0.5) AS cont,
+           SUM(pending) AS pend, SUM(blocked) AS blk, SUM(util_sum) AS us, SUM(util_gpus) AS ug, SUM(gpu_mem_mb) AS mem
+    FROM minute_group WHERE ts >= ? AND ts < ? GROUP BY grp, s ORDER BY grp, s`, [thr, thr, thr, t0, META.wm]);
+  SLOTS = {};
+  const c = r.columns;
+  for (const v of r.rows) { const o = {}; c.forEach((k, i) => o[k] = v[i]); (SLOTS[o.grp] = SLOTS[o.grp] || []).push(o); }
+  const order = (g) => (g === "ALL" ? 2 : g.startsWith("type:") ? 1 : 0);
+  GROUPS = Object.keys(SLOTS).sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+  if (!SLOTS[st.grp]) st.grp = GROUPS.includes("ALL") ? "ALL" : GROUPS[0];
+  $("grp").innerHTML = GROUPS.map((g) => `<option ${g === st.grp ? "selected" : ""}>${esc(g)}</option>`).join("");
+}
+
+function inWindow(s) { const d = new Date(s * 1000), h = d.getHours(); return h >= st.h0 && h < st.h1 && !(st.weekdays && wday(d) >= 5); }
+
+function summarize(slots) {
+  const z = {n: 0, av: 0, al: 0, full: 0, eff: 0, cont: 0, pend: 0, us: 0, ug: 0, wn: 0, wfull: 0, wcont: 0, cap: 0, longest: 0, mem: 0};
+  let run = 0;
+  for (const r of slots) {
+    z.n += r.n; z.av += r.av; z.al += r.al; z.full += r.full; z.eff += r.eff; z.cont += r.cont; z.pend += r.pend; z.us += r.us; z.ug += r.ug; z.mem += r.mem;
+    if (inWindow(r.s)) { z.wn += r.n; z.wfull += r.full; z.wcont += r.cont; }
+    run = r.full === r.n ? run + r.n : 0; z.longest = Math.max(z.longest, run);
+    z.cap = r.cap;
+  }
+  return {cap: z.cap, allocPct: z.av ? 100 * z.al / z.av : 0, fullPct: z.n ? 100 * z.full / z.n : 0, winFullPct: z.wn ? 100 * z.wfull / z.wn : 0,
+          winContPct: z.wn ? 100 * z.wcont / z.wn : 0, effPct: z.n ? 100 * z.eff / z.n : 0, contPct: z.n ? 100 * z.cont / z.n : 0,
+          pendH: z.pend / 60, util: z.ug > 0 ? z.us / z.ug : null, idleH: z.ug > 0 ? (z.ug - z.us / 100) / 60 : null,
+          cover: z.al > 0 ? 100 * z.ug / z.al : 0, allocH: z.al / 60, longestH: z.longest / 60, fullH: z.full / 60, winFullH: z.wfull / 60};
+}
+
+// ------------------------------------------------------------------ rendering
+function renderAll() {
+  const S = summarize(SLOTS[st.grp] || []);
+  const wl = `${pad(st.h0)}–${pad(st.h1)}${st.weekdays ? " Mon–Fri" : ""}`;
+  $("kpi-title").textContent = `Summary · ${st.grp} · ${S.cap} GPUs`;
+  $("kpi-hint").textContent = `${fmtTs(Math.max(META.start, META.wm - st.days * 86400))} → ${fmtTs(META.wm)} · "full" = allocated ≥ ${Math.round(st.thr * 100)} % of available GPUs`;
+  const tiles = [
+    [fx(S.allocPct) + " %", "of GPU capacity allocated"],
+    [fx(S.fullPct) + " %", `of time full (${fx(S.fullH, 0)} h)`],
+    [fx(S.winFullPct) + " %", `of work day ${wl} full`],
+    [fx(S.winContPct) + " %", `of work day full while jobs waited`],
+    [fx(S.effPct) + " %", "of time no usable GPU (incl. CPU/RAM blocked)"],
+    [fx(S.longestH, 1) + " h", "longest fully-occupied stretch"],
+    [fx(S.pendH, 0), "GPU-hours requested by waiting jobs"],
+    [S.util == null ? "–" : fx(S.util, 0) + " %", `mean util of allocated GPUs${S.util != null && S.cover < 99 ? ` (measured for ${fx(S.cover, 0)} %)` : ""}`],
+    [S.idleH == null ? "–" : fx(S.idleH, 0), "GPU-hours allocated but idle"],
+  ];
+  $("tiles").innerHTML = tiles.map(([v, l]) => `<div class="tile"><div class="v">${v}</div><div class="l">${esc(l)}</div></div>`).join("");
+  renderGrid(); renderHow(); renderTs(); renderGroups();
+}
+
+function mix(c1, c2, f) {
+  f = Math.max(0, Math.min(1, f));
+  const a = [1, 3, 5].map((i) => parseInt(c1.substr(i, 2), 16)), b = [1, 3, 5].map((i) => parseInt(c2.substr(i, 2), 16));
+  return "#" + a.map((x, i) => Math.round(x + (b[i] - x) * f).toString(16).padStart(2, "0")).join("");
+}
+const BLUES = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"];
+function ramp(stops, f) { f = Math.max(0, Math.min(1, f)) * (stops.length - 1); const i = Math.min(Math.floor(f), stops.length - 2); return mix(stops[i], stops[i + 1], f - i); }
+
+function renderGrid() {
+  const slots = SLOTS[st.grp] || [], b = st.cell, nb = 1440 / b;
+  const cw = b >= 60 ? 20 : Math.max(4, 20 * b / 60), gap = 2, ch = 10, rowh = 12, L = 86, TOP = 60;
+  const cells = new Map();
+  for (const r of slots) {
+    const d = new Date(r.s * 1000), key = midnight(d.getTime()) + "|" + Math.floor((d.getHours() * 60 + d.getMinutes()) / b);
+    const c = cells.get(key) || {n: 0, av: 0, al: 0, full: 0, eff: 0, cont: 0, pend: 0, us: 0, ug: 0};
+    for (const k in c) c[k] += r[k];
+    cells.set(key, c);
+  }
+  const days = []; let d = midnight((META.wm - 1) * 1000);
+  const first = midnight(Math.max(META.start, META.wm - st.days * 86400) * 1000);
+  while (d >= first && days.length <= st.days) {
+    if (!(st.weekdays && wday(new Date(d)) >= 5)) days.push(d);
+    const x = new Date(d); d = new Date(x.getFullYear(), x.getMonth(), x.getDate() - 1).getTime();
+  }
+  const W = Math.round(L + nb * (cw + gap) + 4), H = TOP + days.length * rowh + 6;
+  const X = (col) => L + col * (cw + gap);
+  const thrPct = Math.round(st.thr * 100);
+  const lab = {full: [`All GPUs occupied (≥${thrPct}%)`, "GPU available"], effective: ["No usable GPU", "Usable GPU free"],
+    contention: ["Full while jobs waited", "No contention"], alloc: ["Share of GPUs allocated", "Nothing allocated"],
+    util: ["Util of allocated GPUs", "Nothing allocated"], idle: ["Allocated but idle (share of GPUs)", "No idle allocation"]}[st.metric];
+  const graded = st.shade || ["alloc", "util", "idle"].includes(st.metric);
+  const lo = st.metric === "util" ? "#e3ecf7" : "#fbe1e1", hi = st.metric === "util" ? "#2f5d9a" : "#d9534f";
+  const FULL = css("--full"), FREE = css("--free"), NONE = css("--none-alloc"), EMPTY = css("--empty-stroke"), SURF = css("--surface");
+  const TXT = css("--text"), MUT = css("--faint"), WORK = css("--work");
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="sans-serif" font-size="11">`];
+  // legend
+  let lx = 0; const ly = 14;
+  const box = (fill, text, stroke) => { out.push(`<rect x="${lx}" y="${ly - 9}" width="10" height="10" rx="2" fill="${fill}"${stroke ? ` stroke="${EMPTY}" stroke-width="0.5"` : ""}/><text x="${lx + 14}" y="${ly}" fill="${TXT}">${esc(text)}</text>`); lx += 14 + 6.2 * text.length + 16; };
+  if (graded) { for (let k = 0; k < 5; k++) out.push(`<rect x="${lx + k * 11}" y="${ly - 9}" width="10" height="10" rx="2" fill="${mix(lo, hi, k / 4)}"/>`);
+    out.push(`<text x="${lx + 58}" y="${ly}" fill="${TXT}">${esc(lab[0])} 0→100%</text>`); lx += 58 + 6.2 * lab[0].length + 50; }
+  else box(FULL, lab[0]);
+  box(st.metric === "util" ? NONE : FREE, lab[1]);
+  box(SURF, "No data yet", true);
+  out.push(`<line x1="${lx}" y1="${ly - 10}" x2="${lx}" y2="${ly + 2}" stroke="${WORK}" stroke-width="1.2" stroke-dasharray="3,2"/><text x="${lx + 6}" y="${ly}" fill="${TXT}">Work day ${pad(st.h0)}:00–${pad(st.h1)}:00</text>`);
+  for (let h = 0; h < 24; h += 3) out.push(`<text x="${X(h * 60 / b) + cw / 2}" y="${TOP - 8}" fill="${MUT}" text-anchor="middle">${h}</text>`);
+  days.forEach((dd, ri) => {
+    const y = TOP + ri * rowh, dt = new Date(dd);
+    out.push(`<text x="0" y="${y + 9}" fill="${wday(dt) >= 5 ? MUT : TXT}">${dayLabel(dt)}</text>`);
+    for (let col = 0; col < nb; col++) {
+      const c = cells.get(dd + "|" + col), label = `${dayLabel(dt)}. ${pad(Math.floor(col * b / 60))}:${pad(col * b % 60)}`;
+      if (!c) { out.push(`<rect x="${X(col)}" y="${y}" width="${cw}" height="${ch}" rx="2" fill="${SURF}" stroke="${EMPTY}" stroke-width="0.5" data-tip="${esc(label)} – no data"/>`); continue; }
+      const av = c.av / c.n, al = c.al / c.n, util = c.ug > 0 ? c.us / c.ug : null;
+      let share = {full: c.full / c.n, effective: c.eff / c.n, contention: c.cont / c.n, alloc: av ? al / av : 0,
+                   util: util == null ? null : util / 100, idle: c.ug > 0 && c.av ? (c.ug - c.us / 100) / c.av : 0}[st.metric];
+      let fill, status;
+      if (share == null) { fill = al < 1e-6 ? NONE : css("--unknown"); status = al < 1e-6 ? "nothing allocated" : "util unknown"; }
+      else if (graded) { fill = share <= 0.001 && !(st.metric === "util" && al > 1e-6) ? (st.metric === "util" ? NONE : FREE) : mix(lo, hi, share); status = `${lab[0]}: ${Math.round(100 * share)} %`; }
+      else { const occ = share > 0 && share >= st.cellthr; fill = occ ? FULL : FREE; status = occ ? lab[0] : lab[1]; }
+      const t = `<b>${esc(label)}</b> – ${esc(status)}<br>full ${c.full}/${c.n} min · waiting-while-full ${c.cont} min<br>allocated ${fx(al)} / ${fx(av)} GPUs · util ${util == null ? "n/a" : fx(util, 0) + " %"}<br>GPUs requested by waiting jobs ${fx(c.pend / c.n)}`;
+      out.push(`<rect x="${X(col)}" y="${y}" width="${cw}" height="${ch}" rx="2" fill="${fill}" data-tip="${esc(t)}"/>`);
+    }
+  });
+  const ybot = TOP + days.length * rowh - 2;
+  for (const hh of [st.h0, st.h1]) { const x = X(hh * 60 / b) - gap / 2; out.push(`<line x1="${x}" y1="${TOP - 20}" x2="${x}" y2="${ybot}" stroke="${WORK}" stroke-width="1.2" stroke-dasharray="3,2"/>`); }
+  out.push(`<text x="${(X(st.h0 * 60 / b) + X(st.h1 * 60 / b)) / 2}" y="${TOP - 22}" fill="${WORK}" text-anchor="middle">work day</text></svg>`);
+  $("grid").innerHTML = out.join("");
+}
+
+function renderHow() {
+  const agg = {};
+  for (const r of SLOTS[st.grp] || []) {
+    const d = new Date(r.s * 1000), k = wday(d) * 24 + d.getHours();
+    const a = agg[k] = agg[k] || {n: 0, full: 0, cont: 0, av: 0, al: 0, us: 0, ug: 0, pend: 0};
+    for (const f in a) a[f] += r[f];
+  }
+  const val = (a) => !a || !a.n ? null : {full: 100 * a.full / a.n, cont: 100 * a.cont / a.n, alloc: a.av ? 100 * a.al / a.av : 0,
+                                         util: a.ug > 0 ? a.us / a.ug : null, pend: a.pend / a.n}[st.how];
+  const unit = st.how === "pend" ? " GPUs" : " %";
+  let vmax = st.how === "pend" ? Math.max(1, ...Object.values(agg).map((a) => val(a) || 0)) : 100;
+  const cw = 26, ch = 20, L = 40, TOP = 18, W = L + 24 * (cw + 2) + 10, H = TOP + 7 * (ch + 2) + 34;
+  const TXT = css("--text"), MUT = css("--faint"), SURF = css("--surface"), EMPTY = css("--empty-stroke");
+  const o = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="sans-serif" font-size="11">`];
+  for (let h = 0; h < 24; h += 3) o.push(`<text x="${L + h * (cw + 2) + cw / 2}" y="${TOP - 6}" fill="${MUT}" text-anchor="middle">${h}</text>`);
+  for (let w = 0; w < 7; w++) {
+    const y = TOP + w * (ch + 2);
+    o.push(`<text x="0" y="${y + 14}" fill="${w >= 5 ? MUT : TXT}">${WD[w]}</text>`);
+    for (let h = 0; h < 24; h++) {
+      const v = val(agg[w * 24 + h]), x = L + h * (cw + 2);
+      const inw = h >= st.h0 && h < st.h1 && !(st.weekdays && w >= 5);
+      o.push(v == null ? `<rect x="${x}" y="${y}" width="${cw}" height="${ch}" rx="3" fill="${SURF}" stroke="${EMPTY}" stroke-width="0.5" data-tip="${WD[w]} ${pad(h)}:00 – no data"/>`
+        : `<rect x="${x}" y="${y}" width="${cw}" height="${ch}" rx="3" fill="${v <= 0.05 ? css("--grid") : ramp(BLUES, v / vmax)}" data-tip="<b>${WD[w]} ${pad(h)}:00–${pad(h + 1)}:00</b>${inw ? " (work day)" : ""}<br>${esc($("how").selectedOptions[0].text)}: ${fx(v, 1)}${unit}"/>`);
+    }
+  }
+  const ly = TOP + 7 * (ch + 2) + 14;
+  for (let k = 0; k <= 10; k++) o.push(`<rect x="${L + k * 22}" y="${ly}" width="20" height="8" rx="2" fill="${k === 0 ? css("--grid") : ramp(BLUES, k / 10)}"/>`);
+  o.push(`<text x="${L}" y="${ly + 20}" fill="${MUT}">0</text><text x="${L + 10 * 22 + 20}" y="${ly + 20}" fill="${MUT}" text-anchor="end">${fx(vmax, 0)}${unit}</text></svg>`);
+  $("how-chart").innerHTML = o.join("");
+}
+
+function renderTs() {
+  const slots = SLOTS[st.grp] || [];
+  const step = st.days <= 14 ? 900 : 3600;
+  const pts = [];
+  let cur = null;
+  for (const r of slots) {
+    const k = Math.floor(r.s / step) * step;
+    if (!cur || cur.s !== k) { cur = {s: k, n: 0, av: 0, al: 0, pend: 0, full: 0}; pts.push(cur); }
+    cur.n += r.n; cur.av += r.av; cur.al += r.al; cur.pend += r.pend; cur.full += r.full;
+  }
+  $("ts-hint").textContent = `Average per ${step === 900 ? "15 minutes" : "hour"}. Allocated, available (capacity minus free GPUs on DOWN/DRAIN nodes) and GPUs requested by jobs waiting in the queue — all in GPUs.`;
+  const series = [["al", "Allocated GPUs", css("--s-alloc"), ""], ["av", "Available GPUs", css("--s-avail"), "4,3"], ["pend", "Requested by waiting jobs", css("--s-pend"), ""]];
+  $("ts-legend").innerHTML = series.map(([, n, c, dash]) => `<span><i style="background:${c};${dash ? "height:2px;opacity:.8" : ""}"></i>${esc(n)}</span>`).join("");
+  const box = $("ts"), W = Math.max(320, box.clientWidth || 900), H = 260, L = 44, R = 12, T = 10, B = 26;
+  if (!pts.length) { box.innerHTML = ""; return; }
+  const t0 = pts[0].s, t1 = pts[pts.length - 1].s + step;
+  const ymax = Math.max(1, ...pts.map((p) => Math.max(p.av, p.al, p.pend) / p.n)) * 1.05;
+  const X = (s) => L + (s - t0) / (t1 - t0) * (W - L - R), Y = (v) => T + (1 - v / ymax) * (H - T - B);
+  const MUT = css("--faint"), GRID = css("--grid");
+  const o = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="sans-serif" font-size="11">`];
+  const ticks = niceTicks(ymax);
+  for (const v of ticks) o.push(`<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${GRID}"/><text x="${L - 6}" y="${Y(v) + 4}" fill="${MUT}" text-anchor="end">${v}</text>`);
+  const dayStep = Math.max(1, Math.ceil((t1 - t0) / 86400 / 10));
+  for (let d = midnight(t0 * 1000), i = 0; d / 1000 < t1; i++) {
+    const s = d / 1000; if (s >= t0 && i % dayStep === 0) o.push(`<line x1="${X(s)}" x2="${X(s)}" y1="${T}" y2="${H - B}" stroke="${GRID}"/><text x="${X(s) + 3}" y="${H - 8}" fill="${MUT}">${dayLabel(new Date(d))}</text>`);
+    const x = new Date(d); d = new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1).getTime();
+  }
+  for (const [k, , c, dash] of series) {
+    const path = pts.map((p, i) => `${i ? "L" : "M"}${X(p.s + step / 2).toFixed(1)},${Y(p[k] / p.n).toFixed(1)}`).join("");
+    o.push(`<path d="${path}" fill="none" stroke="${c}" stroke-width="${dash ? 1.5 : 2}" ${dash ? `stroke-dasharray="${dash}"` : ""} stroke-linejoin="round"/>`);
+  }
+  o.push(`<line id="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="${MUT}" stroke-width="1" style="display:none"/>`);
+  o.push(`<rect class="xhair" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`);
+  box.innerHTML = o.join("");
+  const svg = box.querySelector("svg"), xh = svg.querySelector("#xh"), hit = svg.querySelector(".xhair");
+  hit.addEventListener("mousemove", (e) => {
+    const rect = svg.getBoundingClientRect(), sx = (e.clientX - rect.left) * W / rect.width;
+    const s = t0 + (sx - L) / (W - L - R) * (t1 - t0);
+    let i = Math.max(0, Math.min(pts.length - 1, Math.floor((s - t0) / step)));
+    while (i > 0 && pts[i].s > s) i--;
+    const p = pts[i];
+    xh.setAttribute("x1", X(p.s + step / 2)); xh.setAttribute("x2", X(p.s + step / 2)); xh.style.display = "";
+    showTip(e, `<b>${fmtTs(p.s)}</b><br>` + series.map(([k, n, c]) => `<span style="color:${c}">■</span> ${n}: ${fx(p[k] / p.n)}`).join("<br>") + `<br>full ${Math.round(100 * p.full / p.n)} % of the time`);
+  });
+  hit.addEventListener("mouseleave", () => { xh.style.display = "none"; hideTip(); });
+}
+function niceTicks(max) { const raw = max / 5, mag = Math.pow(10, Math.floor(Math.log10(raw))), st = [1, 2, 5, 10].map((m) => m * mag).find((x) => x >= raw); const out = []; for (let v = 0; v <= max; v += st) out.push(+v.toFixed(6)); return out; }
+
+// ------------------------------------------------------------------ tables
+function table(el, cols, rows, onclick) {
+  let sortK = el._sortK, sortD = el._sortD || -1;
+  const draw = () => {
+    const rs = sortK ? [...rows].sort((a, b) => { const x = a[sortK], y = b[sortK]; return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortD; }) : rows;
+    el.innerHTML = `<table><thead><tr>${cols.map((c) => `<th class="${c.n ? "n" : ""}" data-k="${c.k}">${esc(c.l)}${sortK === c.k ? (sortD > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead><tbody>` +
+      rs.map((r, i) => `<tr data-i="${rows.indexOf(r)}" ${onclick ? 'style="cursor:pointer"' : ""}>${cols.map((c) => `<td class="${c.n ? "n" : ""}">${c.f ? c.f(r[c.k], r) : esc(r[c.k])}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
+    el.querySelectorAll("th").forEach((th) => th.onclick = () => { const k = th.dataset.k; sortD = sortK === k ? -sortD : -1; sortK = k; el._sortK = sortK; el._sortD = sortD; draw(); });
+    if (onclick) el.querySelectorAll("tbody tr").forEach((tr) => tr.onclick = () => onclick(rows[+tr.dataset.i]));
+  };
+  draw();
+}
+const F = (d) => (v) => fx(v, d);
+const P = (d) => (v) => v == null ? "–" : fx(v, d) + " %";
+
+function renderGroups() {
+  const rows = GROUPS.map((g) => Object.assign({g}, summarize(SLOTS[g])));
+  table($("groups"), [
+    {k: "g", l: "Group", f: (v) => v === st.grp ? `<b>${esc(v)}</b>` : esc(v)}, {k: "cap", l: "GPUs", n: 1},
+    {k: "allocPct", l: "Allocated", n: 1, f: P(1)}, {k: "fullPct", l: "Time full", n: 1, f: P(1)},
+    {k: "winFullPct", l: "Work day full", n: 1, f: P(1)}, {k: "effPct", l: "No usable GPU", n: 1, f: P(1)},
+    {k: "contPct", l: "Full while waiting", n: 1, f: P(1)}, {k: "longestH", l: "Longest full [h]", n: 1, f: F(1)},
+    {k: "pendH", l: "Waiting GPU-h", n: 1, f: F(0)}, {k: "util", l: "Util", n: 1, f: P(0)}, {k: "idleH", l: "Idle GPU-h", n: 1, f: F(0)},
+  ], rows, (r) => { st.grp = r.g; $("grp").value = r.g; renderAll(); });
+}
+
+const JOBS_CTE = `WITH j AS (
+  SELECT jobid_disp AS jobid, user, account, partition, COALESCE(gpu_types, '(untyped)') AS gpu_types, nodelist, state, start, end, gpus,
+         COALESCE(gpu_util, (SELECT AVG(s.gpu_util) FROM job_samples s WHERE s.jobid = jobs.jobid)) AS util,
+         gpu_mem_mb / 1024.0 AS mem_gb,
+         gpus * (MIN(COALESCE(end, ?), ?) - MAX(start, ?)) / 3600.0 AS gh,
+         (start - COALESCE(eligible, submit)) / 60.0 AS wait_min
+  FROM jobs WHERE gpus > 0 AND start IS NOT NULL AND start < ? AND COALESCE(end, ?) > ?)`;
+function jobParams() { const t0 = META.wm - st.days * 86400, now = META.last; return [now, now, t0, now, now, t0]; }
+
+async function loadTables() {
+  try {
+    const dim = st.dim;
+    const users = await DB.objs(`${JOBS_CTE}
+      SELECT ${dim} AS k, COUNT(*) AS jobs, SUM(gh) AS gh,
+             SUM(CASE WHEN util IS NOT NULL THEN gh * util END) / SUM(CASE WHEN util IS NOT NULL THEN gh END) AS util,
+             SUM(CASE WHEN util IS NOT NULL THEN gh * (1 - util / 100.0) END) AS idle,
+             SUM(util < 1) AS zero, MAX(mem_gb) AS mem, AVG(wait_min) AS wait, MAX(gpus) AS maxg
+      FROM j GROUP BY ${dim} ORDER BY idle DESC, gh DESC`, jobParams());
+    table($("users"), [
+      {k: "k", l: {user: "User", account: "Account", partition: "Partition", gpu_types: "GPU types"}[dim]}, {k: "jobs", l: "GPU jobs", n: 1},
+      {k: "gh", l: "GPU-hours", n: 1, f: F(0)}, {k: "util", l: "Util", n: 1, f: P(0)}, {k: "idle", l: "Idle GPU-h", n: 1, f: F(0)},
+      {k: "zero", l: "Jobs at 0 %", n: 1}, {k: "mem", l: "Peak GPU mem [GB]", n: 1, f: F(1)}, {k: "maxg", l: "Max GPUs/job", n: 1},
+      {k: "wait", l: "Avg wait [min]", n: 1, f: F(0)},
+    ], users);
+    const jobs = await DB.objs(`${JOBS_CTE}
+      SELECT *, gh * (1 - util / 100.0) AS idle FROM j WHERE util < ? AND gh >= ? ORDER BY idle DESC LIMIT 300`,
+      jobParams().concat([+$("lowutil").value, +$("mingh").value]));
+    table($("jobs"), [
+      {k: "jobid", l: "Job"}, {k: "user", l: "User"}, {k: "account", l: "Account"}, {k: "partition", l: "Partition"},
+      {k: "gpus", l: "GPUs", n: 1}, {k: "gpu_types", l: "Types"}, {k: "gh", l: "GPU-h", n: 1, f: F(1)}, {k: "util", l: "Util", n: 1, f: P(0)},
+      {k: "idle", l: "Idle GPU-h", n: 1, f: F(1)}, {k: "mem_gb", l: "Peak mem [GB]", n: 1, f: F(1)}, {k: "start", l: "Start", f: (v) => fmtTs(v)},
+      {k: "state", l: "State"}, {k: "nodelist", l: "Nodes"},
+    ], jobs);
+    const t0 = Math.max(META.start, META.wm - st.days * 86400), mins = (META.wm - t0) / 60;
+    const nodes = await DB.objs(`SELECT n.node, n.cap, n.cpus, n.mem_mb, n.gpu_types, m.al, m.us, m.ug, m.down, m.blocked, m.busy
+      FROM (SELECT node, SUM(gpus) AS cap, MAX(cpus) AS cpus, MAX(mem_mb) AS mem_mb, GROUP_CONCAT(gpu_type || ':' || gpus) AS gpu_types
+            FROM node_config WHERE valid_to IS NULL GROUP BY node) n
+      LEFT JOIN (SELECT node, SUM(alloc) AS al, SUM(util_sum) AS us, SUM(util_gpus) AS ug, SUM(down) AS down,
+                        SUM(blocked AND alloc < cap - 0.5) AS blocked, SUM(alloc >= cap - 0.001) AS busy
+                 FROM minute_node WHERE ts >= ? AND ts < ? GROUP BY node) m ON m.node = n.node ORDER BY n.node`, [t0, META.wm]);
+    nodes.forEach((r) => { r.allocPct = r.cap ? 100 * (r.al || 0) / (r.cap * mins) : 0; r.util = r.ug > 0 ? r.us / r.ug : null;
+      r.fullPct = 100 * (r.busy || 0) / mins; r.blockedH = (r.blocked || 0) / 60; r.downH = (r.down || 0) / 60; });
+    table($("nodes"), [
+      {k: "node", l: "Node"}, {k: "gpu_types", l: "GPUs"}, {k: "cpus", l: "CPUs", n: 1}, {k: "mem_mb", l: "RAM [GB]", n: 1, f: (v) => fx(v / 1024, 0)},
+      {k: "allocPct", l: "GPUs allocated", n: 1, f: P(1)}, {k: "fullPct", l: "All GPUs busy", n: 1, f: P(1)}, {k: "util", l: "Util", n: 1, f: P(0)},
+      {k: "blockedH", l: "Blocked [h]", n: 1, f: F(1)}, {k: "downH", l: "Down/drain [h]", n: 1, f: F(1)},
+    ], nodes);
+  } catch (e) { showError(String(e.message || e)); }
+}
+
+// ------------------------------------------------------------------ SQL console
+const EXAMPLES = {
+  "Work-day hours, % full and % full while jobs waited (Mon–Fri)":
+`SELECT hour, ROUND(100.0*SUM(full_min)/SUM(minutes),1) AS full_pct,
+       ROUND(100.0*SUM(contention_min)/SUM(minutes),1) AS full_while_waiting_pct,
+       ROUND(AVG(pending_avg),1) AS waiting_gpus
+FROM v_slot WHERE grp = 'ALL' AND weekday_0sun BETWEEN '1' AND '5'
+GROUP BY hour ORDER BY hour`,
+  "Last 15-min slots without a single free GPU":
+`SELECT slot_start, grp, alloc_avg, pending_avg, util_pct
+FROM v_slot WHERE min_free <= 0 ORDER BY slot DESC LIMIT 100`,
+  "Per minute, last 3 hours":
+`SELECT minute, grp, avail, alloc, free, blocked, pending, full, util_pct
+FROM v_minute WHERE ts >= (SELECT MAX(ts) FROM minute_group) - 3*3600 AND grp = 'ALL'
+ORDER BY ts DESC`,
+  "Users: GPU-hours and utilisation":
+`SELECT user, COUNT(*) jobs, ROUND(SUM(gpu_hours),1) gpu_h,
+       ROUND(SUM(gpu_hours*util_pct)/SUM(CASE WHEN util_pct IS NOT NULL THEN gpu_hours END)) util
+FROM v_jobs WHERE gpus > 0 GROUP BY user ORDER BY gpu_h DESC`,
+  "Longest queue waits for GPU jobs":
+`SELECT jobid, user, partition, req_gpus, submit, start, wait_min FROM v_jobs
+WHERE req_gpus > 0 ORDER BY wait_min DESC LIMIT 50`,
+  "Node config & drain events":
+`SELECT node, gpu_type, gpus, cpus, mem_mb, partitions,
+       datetime(valid_from,'unixepoch','localtime') valid_from FROM node_config WHERE valid_to IS NULL;`,
+};
+$("examples").innerHTML = Object.keys(EXAMPLES).map((k) => `<option>${esc(k)}</option>`).join("");
+$("sql").value = EXAMPLES[Object.keys(EXAMPLES)[0]];
+$("examples").onchange = () => { $("sql").value = EXAMPLES[$("examples").value]; runSql(); };
+async function runSql() {
+  const t = performance.now();
+  try {
+    const r = await DB.q($("sql").value);
+    $("sqlinfo").textContent = `${r.rows.length} rows${r.truncated ? " (truncated)" : ""} · ${Math.round(performance.now() - t)} ms`;
+    const show = r.rows.slice(0, 2000).map((v) => Object.fromEntries(r.columns.map((c, i) => [c, v[i]])));
+    table($("sqlout"), r.columns.map((c) => ({k: c, l: c, n: show.length && typeof show[0][c] === "number", f: (v) => typeof v === "number" && !Number.isInteger(v) ? fx(v, 2) : esc(v)})), show);
+  } catch (e) { $("sqlinfo").textContent = ""; $("sqlout").innerHTML = `<div class="err" style="margin:0">${esc(e.message || e)}</div>`; }
+}
+$("runsql").onclick = runSql;
+$("sql").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSql(); } });
+
+// ------------------------------------------------------------------ export (SVG = vector, PNG = 3x raster)
+const NS = "http://www.w3.org/2000/svg";
+function exportChart(boxId, name, fmt) {
+  const src = $(boxId).querySelector("svg");
+  if (!src) return;
+  const W = +src.getAttribute("width"), H0 = +src.getAttribute("height"), HEAD = 26, H = H0 + HEAD;
+  const svg = document.createElementNS(NS, "svg");
+  for (const [k, v] of [["width", W], ["height", H], ["viewBox", `0 0 ${W} ${H}`], ["font-family", "sans-serif"], ["font-size", "11"]]) svg.setAttribute(k, v);
+  const t0 = Math.max(META.start, META.wm - st.days * 86400);
+  const title = {grid: `${st.grp} – ${$("metric").selectedOptions[0].text}`, week: `${st.grp} – typical week: ${$("how").selectedOptions[0].text}`,
+                 timeline: `${st.grp} – GPUs over time (allocated / available / waiting)`}[name];
+  svg.innerHTML = `<rect width="100%" height="100%" fill="${css("--surface")}"/>` +
+    `<text x="0" y="15" font-size="13" font-weight="bold" fill="${css("--text")}">${esc(title)}</text>` +
+    `<text x="${W}" y="15" text-anchor="end" fill="${css("--faint")}">${fmtTs(t0)} → ${fmtTs(META.wm)} · full ≥ ${Math.round(st.thr * 100)} %</text>`;
+  if (name === "timeline") {                                         // legend lives in HTML on the page -> draw it into the file
+    let x = 0; [["Allocated GPUs", "--s-alloc", ""], ["Available GPUs", "--s-avail", "4,3"], ["Requested by waiting jobs", "--s-pend", ""]].forEach(([n, c, dash]) => {
+      svg.innerHTML += `<line x1="${x}" x2="${x + 16}" y1="${H - 4}" y2="${H - 4}" stroke="${css(c)}" stroke-width="2" ${dash ? `stroke-dasharray="${dash}"` : ""}/><text x="${x + 20}" y="${H}" fill="${css("--text")}">${n}</text>`;
+      x += 30 + n.length * 6.2; });
+  }
+  const g = document.createElementNS(NS, "g");
+  g.setAttribute("transform", `translate(0,${HEAD})`);
+  const body = src.cloneNode(true);
+  body.querySelectorAll(".xhair, #xh").forEach((e) => e.remove());
+  body.querySelectorAll("[data-tip]").forEach((e) => {                 // hover text -> <title> tooltips in the file
+    const tmp = document.createElement("div"); tmp.innerHTML = e.getAttribute("data-tip").replace(/<br>/g, "\n");
+    const tt = document.createElementNS(NS, "title"); tt.textContent = tmp.textContent; e.appendChild(tt); e.removeAttribute("data-tip"); });
+  while (body.firstChild) g.appendChild(body.firstChild);
+  svg.appendChild(g);
+  if (name === "timeline") svg.setAttribute("height", H + 8), svg.setAttribute("viewBox", `0 0 ${W} ${H + 8}`);
+  const xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);
+  const file = `gpu_${name}_${st.grp.replace(/[^\w.-]+/g, "_")}_${st.days}d${name === "grid" ? "_" + st.metric : name === "week" ? "_" + st.how : ""}`;
+  const save = (blob, ext) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = file + ext; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
+  const blob = new Blob([xml], {type: "image/svg+xml"});
+  if (fmt === "svg") return save(blob, ".svg");
+  const img = new Image(), scale = 3, url = URL.createObjectURL(blob);
+  img.onload = () => {
+    const c = document.createElement("canvas"), hh = +svg.getAttribute("height");
+    c.width = W * scale; c.height = hh * scale;
+    const ctx = c.getContext("2d"); ctx.scale(scale, scale); ctx.drawImage(img, 0, 0, W, hh);
+    URL.revokeObjectURL(url); c.toBlob((b) => save(b, ".png"), "image/png");
+  };
+  img.src = url;
+}
+document.querySelectorAll("[data-exp]").forEach((b) => b.onclick = () => exportChart(b.dataset.exp, b.dataset.name, b.dataset.fmt));
+
+// ------------------------------------------------------------------ controls
+const bind = (id, key, conv, reload) => $(id).addEventListener("change", async () => {
+  const el = $(id); st[key] = el.type === "checkbox" ? el.checked : conv(el.value);
+  if (reload === "slots") { await loadSlots(); renderAll(); loadTables(); }
+  else if (reload === "tables") loadTables();
+  else renderAll();
+});
+bind("grp", "grp", String); bind("days", "days", Number, "slots"); bind("thr", "thr", Number, "slots");
+bind("h0", "h0", Number); bind("h1", "h1", Number); bind("weekdays", "weekdays", Boolean);
+bind("metric", "metric", String); bind("cell", "cell", Number); bind("cellthr", "cellthr", Number); bind("shade", "shade", Boolean);
+bind("how", "how", String); bind("lowutil", "lowutil", Number, "tables"); bind("mingh", "mingh", Number, "tables");
+$("dim").querySelectorAll("button").forEach((b) => b.onclick = () => {
+  $("dim").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); st.dim = b.dataset.d; loadTables(); });
+$("theme").onclick = () => {
+  const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("gpumon-theme", root.dataset.theme); } catch (e) {}
+  if (META.wm) renderAll();
+};
+try { const t = localStorage.getItem("gpumon-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => META.wm && renderTs(), 150); });
+$("reload").onclick = async () => {
+  if (DB.mode === "server") { await DB.detect(); loadAll(); }
+  else $("file").click();
+};
+$("openfile").onclick = () => $("file").click();
+$("file").onchange = (e) => e.target.files[0] && openLocalFile(e.target.files[0]).catch((err) => showError(String(err.message || err)));
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) openLocalFile(f).catch((err) => showError(String(err.message || err))); });
+
+(async () => {
+  if (await DB.detect()) {
+    if (DB.ping.error) { $("status").textContent = ""; showError(DB.ping.error); return; }
+    loadAll();
+  } else {
+    $("status").textContent = "no server – open a database file";
+    $("picker").style.display = "block"; $("openfile").style.display = "";
+  }
+})();
+</script>
+</body>
+</html>
