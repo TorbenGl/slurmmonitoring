@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.6"
+# dependencies = []
+# ///
 """gpumon.py - Slurm GPU occupancy / efficiency monitor backed by SQLite.
 
 Only standard Slurm client commands (sacct, scontrol, sacctmgr, sstat) and the

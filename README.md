@@ -13,6 +13,9 @@ It stores the data needed to answer **"is the cluster full, and are the allocate
 */15 * * * *  /path/gpumon.py --db /path/gpumon.sqlite collect >> /path/gpumon.log 2>&1
 ```
 
+No packages are needed (standard library only). `uv run gpumon.py ...` works just as well as `python3 gpumon.py ...`.
+In cron, use uv's full path (`which uv`, usually `~/.local/bin/uv`), because cron's PATH is minimal.
+
 Run it as root or a Slurm operator: `sacct -a` needs it on most sites, and so does `sstat` for other users' jobs.
 Each run is incremental. It re-reads the last 2 h from `sacct`, and when a job finishes it recomputes that job's minutes with the final utilisation.
 
