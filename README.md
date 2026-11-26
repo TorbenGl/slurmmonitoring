@@ -16,6 +16,7 @@ It stores the data needed to answer **"is the cluster full, and are the allocate
 No packages are needed (standard library only). `uv run gpumon.py ...` works just as well as `python3 gpumon.py ...`.
 In cron, use uv's full path (`which uv`, usually `~/.local/bin/uv`), because cron's PATH is minimal.
 
+Cron is optional: you can also run `collect` by hand whenever you like (or via `./sync.sh --collect`). Each run catches up from where the last one stopped, however long ago that was.
 Run it as root or a Slurm operator: `sacct -a` needs it on most sites, and so does `sstat` for other users' jobs.
 Each run is incremental. It re-reads the last 2 h from `sacct`, and when a job finishes it recomputes that job's minutes with the final utilisation.
 
@@ -64,6 +65,7 @@ cp sync.env.example sync.env      # once: fill in REMOTE (user@host), REMOTE_DB 
 ./sync.sh                         # consistent snapshot on the cluster -> rsync -> ./data/gpumon.sqlite
 uv run web/serve.py --open        # dashboard on http://localhost:8050 (read-only; press "Reload" after the next sync)
 ./sync.sh --serve                 # both in one go
+./sync.sh --collect --serve       # run collect on the cluster first (no cron needed), then sync + dashboard
 ```
 
 You need `ssh` + `rsync` locally, and `python3` on the cluster.

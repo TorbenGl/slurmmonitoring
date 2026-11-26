@@ -3,7 +3,9 @@
 #
 #   cp sync.env.example sync.env   # once: fill in login + paths
 #   ./sync.sh                      # take a consistent snapshot on the cluster and rsync it here
+#   ./sync.sh --collect            # first run `gpumon.py collect` on the cluster (REMOTE_COLLECT in sync.env)
 #   ./sync.sh --serve              # ... then start the dashboard (uv run web/serve.py --open)
+#   ./sync.sh --collect --serve    # everything in one go
 #   ./sync.sh -c other.env         # use another config file
 #
 # The snapshot is made by holding SQLite's write lock while copying, so a running
@@ -14,11 +16,13 @@ cd "$(dirname "$0")"
 
 CONF=sync.env
 SERVE=0
+COLLECT=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -c|--config) CONF=$2; shift 2 ;;
     --serve) SERVE=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --collect) COLLECT=1; shift ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -34,6 +38,12 @@ mkdir -p "$LOCAL_DIR"
 
 # shellcheck disable=SC2086
 SSH=(ssh $SSH_OPTS)
+
+if [ "$COLLECT" = 1 ]; then
+  : "${REMOTE_COLLECT:?set REMOTE_COLLECT in $CONF to use --collect}"
+  echo "[0/2] collect on $REMOTE"
+  "${SSH[@]}" "$REMOTE" "$REMOTE_COLLECT"
+fi
 
 echo "[1/2] snapshot on $REMOTE:$REMOTE_DB"
 "${SSH[@]}" "$REMOTE" "$REMOTE_PYTHON - $(printf '%q' "$REMOTE_DB") $(printf '%q' "$SNAP")" <<'PY'
